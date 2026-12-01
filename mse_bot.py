@@ -126,7 +126,7 @@ def run(b5, b15, b60):
     en = sl = tp = rrP = lotP = None
     deadD = deadS = None
     day = None; W = Lo = dayN = 0; R = 0.0
-    days, events = {}, []
+    days, events, trades = {}, [], []
 
     for i in range(1, len(T5)):
         t, o, h, l, c, a = T5[i], O[i], H[i], L[i], Cl[i], atr5[i]
@@ -212,6 +212,8 @@ def run(b5, b15, b60):
         winNow = st0 == 4 and not lossNow and (h >= tp if dT == 1 else l <= tp)
         W += winNow; Lo += lossNow; dayN += fillNow
         R += -1.0 if lossNow else (rrP if winNow else 0.0)
+        if lossNow or winNow:
+            trades.append(dict(time=t, r=-1.0 if lossNow else rrP))
 
         if placeNow: st = 3
         elif skipNow or killArm: st = 0
@@ -245,7 +247,7 @@ def run(b5, b15, b60):
             msgs.append(f"📊 [MSE] London closed {key.strftime('%b %d')}: {W}W {Lo}L {'+' if R >= 0 else ''}{R:.1f}R ({dayN} trades)")
         if msgs:
             events.append((t, "\n\n".join(msgs)))
-    status = dict(st=st, last=T5[-1])
+    status = dict(st=st, last=T5[-1], trades=trades)
     return events, days, status
 
 
