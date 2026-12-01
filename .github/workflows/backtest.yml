@@ -5,6 +5,9 @@ on:
       symbol:
         description: 'Twelve Data symbol (XAU/USD or EUR/USD)'
         default: 'XAU/USD'
+      strategy:
+        description: 'HA, MSE or BOTH'
+        default: 'BOTH'
       timeframe:
         description: 'Timeframe (15min, 30min, 1h)'
         default: '15min'
@@ -25,4 +28,5 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           BT_SYMBOL: ${{ inputs.symbol }}
           BT_TF: ${{ inputs.timeframe }}
+          BT_STRAT: ${{ inputs.strategy }}
         run: python backtest.py
