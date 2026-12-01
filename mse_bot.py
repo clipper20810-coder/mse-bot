@@ -1,0 +1,317 @@
+"""MSE + HA bot v2 (MSE Scalp v1.3 + HA Zones AUTO v5) - Python port of the 'MSE Scalp v1.3' Pine indicator.
+Market Shift Entry model: 1H swing + 15m internal bias -> 15m zone + premium/discount
+-> 5m liquidity sweep -> 5m body-close market shift -> limit at new 5m zone.
+Runs every 5 min (GitHub Actions), replays recent bars, sends new events to Telegram.
+"""
+import bisect, datetime as dt, json, math, os, sys
+import requests
+from ha_strategy import run_ha
+
+UTC = dt.timezone.utc
+PH = dt.timezone(dt.timedelta(hours=8))
+ROOT = os.path.dirname(os.path.abspath(__file__))
+C = json.load(open(os.path.join(ROOT, "config.json")))
+STATE = os.path.join(ROOT, "state.json")
+TD_KEY = os.environ.get("TD_API_KEY", "")
+TG_TOKEN = os.environ.get("TG_TOKEN", "")
+TG_CHAT = os.environ.get("TG_CHAT_ID", "")
+
+
+# ---------------- data ----------------
+def fetch(interval, minutes, size):
+    r = requests.get("https://api.twelvedata.com/time_series", timeout=30, params=dict(
+        symbol=C["data_symbol"], interval=interval, outputsize=size, timezone="UTC", apikey=TD_KEY)).json()
+    if r.get("status") != "ok":
+        raise SystemExit(f"Twelve Data error ({interval}): {r.get('message', r)}")
+    now = dt.datetime.now(UTC)
+    bars = []
+    for v in r["values"]:
+        t = dt.datetime.strptime(v["datetime"][:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+        if t + dt.timedelta(minutes=minutes) <= now:  # closed bars only
+            bars.append((t, float(v["open"]), float(v["high"]), float(v["low"]), float(v["close"])))
+    bars.sort(key=lambda b: b[0])
+    return bars
+
+
+# ---------------- indicators (Pine equivalents) ----------------
+def atr(H, L, Cl, p=14):
+    n = len(Cl)
+    tr = [H[0] - L[0]] + [max(H[i] - L[i], abs(H[i] - Cl[i - 1]), abs(L[i] - Cl[i - 1])) for i in range(1, n)]
+    a = [None] * n
+    for i in range(n):
+        if i == p - 1:
+            a[i] = sum(tr[:p]) / p
+        elif i >= p:
+            a[i] = (a[i - 1] * (p - 1) + tr[i]) / p
+    return a
+
+
+def pivots(x, n, high):
+    """ta.valuewhen(not na(ta.pivothigh/low(x, n, n)), x[n], 0)"""
+    out, last = [None] * len(x), None
+    for i in range(len(x)):
+        j = i - n
+        if j - n >= 0:
+            v, left, right = x[j], x[j - n:j], x[j + 1:i + 1]
+            if (high and v > max(left) and v >= max(right)) or (not high and v < min(left) and v <= min(right)):
+                last = v
+        out[i] = last
+    return out
+
+
+def analyze(bars, n, zones=False):
+    O = [b[1] for b in bars]; H = [b[2] for b in bars]; L = [b[3] for b in bars]; Cl = [b[4] for b in bars]
+    N = len(bars)
+    A = atr(H, L, Cl)
+    ph, pl = pivots(H, n, True), pivots(L, n, False)
+    d, bu, be = [0] * N, [99999] * N, [99999] * N
+    lb = le = None
+    for i in range(N):
+        if i > 0 and ph[i - 1] is not None and Cl[i] > ph[i - 1]:
+            lb = i
+        if i > 0 and pl[i - 1] is not None and Cl[i] < pl[i - 1]:
+            le = i
+        bu[i] = i - lb if lb is not None else 99999
+        be[i] = i - le if le is not None else 99999
+        d[i] = 1 if bu[i] < be[i] else -1 if be[i] < bu[i] else 0
+    res = dict(t=[b[0] for b in bars], O=O, H=H, L=L, C=Cl, atr=A, ph=ph, pl=pl, dir=d)
+    if zones:
+        look, mom, zmax = C["zone_lookback"], C["zone_impulse_candles"], C["zone_max_atr_15m"]
+        dzT, dzB, szT, szB = [None] * N, [None] * N, [None] * N, [None] * N
+        cur = [None, None, None, None]
+        for i in range(N):
+            if i >= max(look - 1, 4) and A[i] is not None:
+                bullBos = bu[i] == 0 and (i == 0 or bu[i - 1] != 0)
+                bearBos = be[i] == 0 and (i == 0 or be[i - 1] != 0)
+                up = sum(1 for k in range(i - 4, i + 1) if Cl[k] > O[k])
+                dn = sum(1 for k in range(i - 4, i + 1) if Cl[k] < O[k])
+                w = range(i - look + 1, i + 1)
+                jd = min(reversed(w), key=lambda k: L[k])
+                js = max(reversed(w), key=lambda k: H[k])
+                dBot, sTop = L[jd], H[js]
+                dTop = max(min(max(O[jd], Cl[jd]), dBot + zmax * A[i]), dBot + 0.1 * A[i])
+                sBot = min(max(min(O[js], Cl[js]), sTop - zmax * A[i]), sTop - 0.1 * A[i])
+                if bullBos and up >= mom:
+                    cur[0], cur[1] = dTop, dBot
+                if bearBos and dn >= mom:
+                    cur[2], cur[3] = sTop, sBot
+            dzT[i], dzB[i], szT[i], szB[i] = cur
+        res.update(dzT=dzT, dzB=dzB, szT=szT, szB=szB)
+    return res
+
+
+def htf_index(htf_times, t, minutes):
+    """Pine request.security(x[1], lookahead_on): last HTF bar that opened before the HTF bar containing t."""
+    ep = int(t.timestamp()) // (minutes * 60) * (minutes * 60)
+    start = dt.datetime.fromtimestamp(ep, UTC)
+    k = bisect.bisect_left(htf_times, start) - 1
+    return k if k >= 0 else None
+
+
+# ---------------- strategy replay ----------------
+def fp(x):
+    return f"{x:.2f}"
+
+
+def run(b5, b15, b60):
+    nE = C["n_entry_5m"]
+    A5, A15, A60 = analyze(b5, nE), analyze(b15, C["n_internal_15m"], zones=True), analyze(b60, C["n_swing_1h"])
+    T5, O, H, L, Cl, atr5, ePH, ePL = A5["t"], A5["O"], A5["H"], A5["L"], A5["C"], A5["atr"], A5["ph"], A5["pl"]
+    s0 = dt.datetime.strptime(C["session_utc"][0], "%H:%M").time()
+    s1 = dt.datetime.strptime(C["session_utc"][1], "%H:%M").time()
+    news = [dt.datetime.strptime(s, "%Y-%m-%d %H:%M").replace(tzinfo=PH) for s in C["news_ph_time"]]
+    risk, bal, sym = C["risk_pct"], C["balance_usc"], C["mt5_symbol"]
+
+    st = dT = 0; zT = zB = swX = None; armB = swB = pB = nP = 0
+    en = sl = tp = rrP = lotP = None
+    deadD = deadS = None
+    day = None; W = Lo = dayN = 0; R = 0.0
+    days, events = {}, []
+
+    for i in range(1, len(T5)):
+        t, o, h, l, c, a = T5[i], O[i], H[i], L[i], Cl[i], atr5[i]
+        if a is None:
+            continue
+        k15, k60 = htf_index(A15["t"], t, 15), htf_index(A60["t"], t, 60)
+        if k15 is None or k60 is None:
+            continue
+        h1Dir, mDir = A60["dir"][k60], A15["dir"][k15]
+        dzT, dzB, szT, szB = A15["dzT"][k15], A15["dzB"][k15], A15["szT"][k15], A15["szB"][k15]
+        pdH, pdL = A15["ph"][k15], A15["pl"][k15]
+
+        key = t.astimezone(PH).date()
+        if key != day:
+            day, W, Lo, R, dayN = key, 0, 0, 0.0, 0
+        dayPct = R * risk
+        dayStop = dayN >= C["max_trades_per_day"] or dayPct <= -C["stop_day_loss_pct"] or dayPct >= C["stop_day_profit_pct"]
+        inSess = s0 <= t.time() < s1
+        newsBlk = any(abs((t - nt).total_seconds()) <= C["news_block_min"] * 60 for nt in news)
+        canTrade = inSess and not newsBlk and not dayStop
+
+        if dzB is not None and c < dzB:
+            deadD = dzT
+        if szT is not None and c > szT:
+            deadS = szT
+        dLive = dzT is not None and (deadD is None or dzT != deadD)
+        sLive = szT is not None and (deadS is None or szT != deadS)
+        aligned = h1Dir == mDir and mDir != 0
+        biasDir = (mDir if aligned else 0) if C["direction_mode"] == "A+ only" else mDir
+        grade = "A+" if aligned else "B (vs 1H)" if mDir != 0 else "C"
+        eq = (pdH + pdL) / 2 if pdH is not None and pdL is not None else None
+        usePD = C["use_premium_discount"]
+        pdBuy = (not usePD) or (eq is not None and c < eq)
+        pdSell = (not usePD) or (eq is not None and c > eq)
+
+        st0 = st
+        tapB = st0 == 0 and canTrade and biasDir == 1 and dLive and l <= dzT and c >= dzB and pdBuy
+        tapS = st0 == 0 and canTrade and biasDir == -1 and sLive and h >= szB and c <= szT and pdSell and not tapB
+        tapNow = tapB or tapS
+        dirNow = 1 if tapB else -1 if tapS else dT
+        killArm = st0 in (1, 2) and ((dT == 1 and zB is not None and c < zB) or (dT == -1 and zT is not None and c > zT)
+                                     or i - armB > C["setup_expiry_bars"] or biasDir != dT or not canTrade)
+        pEH, pEL = ePH[i - 1], ePL[i - 1]
+        sweepNow = ((st0 == 1 and not killArm) or tapNow) and (
+            (dirNow == 1 and pEL is not None and l < pEL) or (dirNow == -1 and pEH is not None and h > pEH))
+        if sweepNow:
+            swX = l if dirNow == 1 else h
+        elif st0 == 2:
+            swX = min(swX, l) if dT == 1 else max(swX, h)
+        if sweepNow or (st0 == 2 and (l <= swX if dT == 1 else h >= swX)):
+            swB = i
+        msNow = st0 == 2 and not killArm and (
+            (dT == 1 and pEH is not None and c > pEH) or (dT == -1 and pEL is not None and c < pEL))
+
+        placeNow = skipNow = False
+        if msNow:
+            j = i - min(max(0, i - swB), 100)
+            bT, bB = max(O[j], Cl[j]), min(O[j], Cl[j])
+            z5 = C["zone_max_atr_5m"]
+            if dT == 1:
+                z5T, z5B = max(min(bT, swX + z5 * a), swX + 0.05 * a), swX
+            else:
+                z5T, z5B = swX, min(max(bB, swX - z5 * a), swX - 0.05 * a)
+            enC = (z5T if dT == 1 else z5B) if C["entry_at"] == "Zone edge" else (z5T + z5B) / 2
+            slC = z5B - C["sl_buffer_atr"] * a if dT == 1 else z5T + C["sl_buffer_atr"] * a
+            riskC = abs(enC - slC)
+            tpFix = enC + dT * C["tp_r"] * riskC
+            tpZone = (szB if szB is not None and szB > enC else None) if dT == 1 else (dzT if dzT is not None and dzT < enC else None)
+            m = C["tp_mode"]
+            tpC = tpFix if m == "Fixed R" else tpZone if m == "Next 15m zone" else (
+                tpFix if tpZone is None else (max(tpFix, tpZone) if dT == 1 else min(tpFix, tpZone)))
+            rrC = abs(tpC - enC) / riskC if riskC > 0 and tpC is not None else 0.0
+            totC = math.floor(bal * risk / 100 / ((riskC + C["spread"]) * C["usc_per_dollar_per_lot"]) * 100 + 1e-9) / 100
+            nC = max(1, min(C["max_orders"], int(round(totC * 100))))
+            lotC = min(C["max_lot"], math.floor(totC / nC * 100 + 1e-9) / 100)
+            validEn = enC < c if dT == 1 else enC > c
+            placeNow = rrC >= C["min_rr"] and totC >= 0.01 and validEn and canTrade
+            skipNow = not placeNow
+
+        fillNow = st0 == 3 and (l <= en if dT == 1 else h >= en)
+        cancelNow = st0 == 3 and not fillNow and (i - pB > C["pending_expiry_bars"] or (h >= tp if dT == 1 else l <= tp))
+        lossNow = (st0 == 4 or fillNow) and (l <= sl if dT == 1 else h >= sl)
+        winNow = st0 == 4 and not lossNow and (h >= tp if dT == 1 else l <= tp)
+        W += winNow; Lo += lossNow; dayN += fillNow
+        R += -1.0 if lossNow else (rrP if winNow else 0.0)
+
+        if placeNow: st = 3
+        elif skipNow or killArm: st = 0
+        elif sweepNow: st = 2
+        elif tapNow: st = 1
+        elif fillNow: st = 0 if lossNow else 4
+        elif cancelNow or lossNow or winNow: st = 0
+        if tapNow:
+            dT, armB = dirNow, i
+            zT, zB = (dzT, dzB) if tapB else (szT, szB)
+        if placeNow:
+            en, sl, tp, rrP, lotP, nP, pB = enC, slC, tpC, rrC, lotC, nC, i
+
+        # ---- messages (same as v1.3 Telegram style) ----
+        side = "BUY" if dT == 1 else "SELL"
+        dayTxt = f"Today {'+' if R >= 0 else ''}{R:.1f}R | {dayN}/{C['max_trades_per_day']} trades"
+        msgs = []
+        if placeNow:
+            msgs.append(f"{'🟢' if dT == 1 else '🔴'} [MSE] {side} LIMIT {sym}\nEntry {fp(en)} | SL {fp(sl)} | TP {fp(tp)} ({rrP:.1f}R)\n"
+                        f"Lot {lotP:.2f} x{nP} | Expires {C['pending_expiry_bars'] * 5} min | Grade {grade}")
+        if fillNow:
+            msgs.append(f"✅ [MSE] FILLED {side} {sym} @ {fp(en)}")
+        if cancelNow:
+            msgs.append(f"⚪ [MSE] CANCEL {side} LIMIT {sym} @ {fp(en)} (expired or TP hit first)")
+        if winNow:
+            msgs.append(f"🏁 [MSE] WIN +{rrP:.1f}R {sym}\n{dayTxt}")
+        if lossNow:
+            msgs.append(f"❌ [MSE] LOSS -1R {sym}\n{dayTxt}")
+        days[key] = (W, Lo, R, dayN)
+        if t.time() == (dt.datetime.combine(t.date(), s1) - dt.timedelta(minutes=5)).time():
+            msgs.append(f"📊 [MSE] London closed {key.strftime('%b %d')}: {W}W {Lo}L {'+' if R >= 0 else ''}{R:.1f}R ({dayN} trades)")
+        if msgs:
+            events.append((t, "\n\n".join(msgs)))
+    status = dict(st=st, last=T5[-1])
+    return events, days, status
+
+
+# ---------------- telegram + state ----------------
+def tg(text, chat=None):
+    if not TG_TOKEN:
+        print("[no TG_TOKEN] " + text)
+        return
+    r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", timeout=20,
+                      data=dict(chat_id=chat or TG_CHAT, text=text))
+    if not r.ok:
+        print("Telegram error:", r.text)
+
+
+def find_chat():
+    r = requests.get(f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates", timeout=20).json()
+    ids = {}
+    for u in r.get("result", []):
+        for k in ("message", "channel_post", "my_chat_member"):
+            if k in u:
+                ch = u[k]["chat"]
+                ids[ch["id"]] = ch.get("title") or ch.get("username") or ch.get("first_name")
+    if not ids:
+        print("No chats found. Post a message in your channel (bot must be admin) or send /start to the bot, then run again.")
+    for cid, name in ids.items():
+        print(f"FOUND CHAT: {name} -> TG_CHAT_ID = {cid}")
+        tg(f"🤖 MSE bot connected. Save this as the TG_CHAT_ID secret: {cid}", chat=cid)
+
+
+def main():
+    if TG_TOKEN and not TG_CHAT:
+        find_chat()
+        return
+    if not TD_KEY:
+        raise SystemExit("Missing TD_API_KEY secret")
+    b5 = fetch("5min", 5, 600)
+    b15 = fetch("15min", 15, 500)
+    b60 = fetch("1h", 60, 400)
+    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    first = not state.get("last_mse")
+    out = []
+    if C.get("mse_on", True):
+        ev, days, status = run(b5, b15, b60)
+        out += [(t, m, "last_mse") for t, m in ev]
+        state["mse_days"] = {str(k): v for k, v in sorted(days.items())[-5:]}
+        state["last_mse_new"] = b5[-1][0].isoformat()
+    if C["ha"].get("on", True):
+        hb = b5 if C["ha"]["timeframe"] == "5min" else b15
+        ev, days = run_ha(hb, b60, C, C["mt5_symbol"])
+        out += [(t, m, "last_ha") for t, m in ev]
+        state["ha_days"] = {str(k): v for k, v in sorted(days.items())[-5:]}
+        state["last_ha_new"] = hb[-1][0].isoformat()
+    if first:
+        tg(f"🤖 Bot online: [MSE] 5m London only + [HA] {C['ha']['timeframe']} {C['ha']['sessions']} ({C['mt5_symbol']})")
+    else:
+        for t, msg, k in sorted(out, key=lambda x: x[0]):
+            last = state.get(k)
+            if last and t > dt.datetime.fromisoformat(last):
+                print(t, msg.replace("\n", " | "))
+                tg(msg)
+    for k in ("last_mse", "last_ha"):
+        if state.get(k + "_new"):
+            state[k] = state.pop(k + "_new")
+    json.dump(state, open(STATE, "w"), indent=1)
+    print(f"OK. {len(out)} events in replay window")
+
+
+if __name__ == "__main__":
+    main()
