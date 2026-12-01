@@ -1,0 +1,28 @@
+name: HA backtest
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: 'Twelve Data symbol (XAU/USD or EUR/USD)'
+        default: 'XAU/USD'
+      timeframe:
+        description: 'Timeframe (15min, 30min, 1h)'
+        default: '15min'
+jobs:
+  bt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - name: Backtest
+        env:
+          TD_API_KEY: ${{ secrets.TD_API_KEY }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          BT_SYMBOL: ${{ inputs.symbol }}
+          BT_TF: ${{ inputs.timeframe }}
+        run: python backtest.py
