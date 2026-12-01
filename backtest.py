@@ -6,6 +6,7 @@ import copy, datetime as dt, json, os, sys
 import requests
 import mse_bot as M
 from ha_strategy import simulate
+import alr_strategy as ALR
 
 SYMBOL = os.environ.get("BT_SYMBOL") or M.C["data_symbol"]
 TF = os.environ.get("BT_TF") or M.C["ha"]["timeframe"]
@@ -85,6 +86,19 @@ def mse_report(b5, b15, b60):
             f"Default: A+ only, prem/disc on, TP {base['tp_r']}R, London only, risk {base['risk_pct']}% (USC approx)\n\n" + "\n".join(out))
 
 
+def alr_report(b5):
+    tests = [("DEFAULT", {}), ("Min 1.5R", {"min_rr": 1.5}), ("Min 3R", {"min_rr": 3.0}), ("Fixed 2R TP", {"tp_mode": "Fixed", "fixed_r": 2.0, "min_rr": 2.0}),
+             ("Asia only", {"pools": "Asia only"}), ("Prev day only", {"pools": "Prev day only"}), ("London only", {"kz": "London only"}),
+             ("NY only", {"kz": "NY only"}), ("CHoCH in 6", {"arm_bars": 6}), ("CHoCH in 24", {"arm_bars": 24}), ("Max SL 2 ATR", {"max_sl_atr": 2.0})]
+    out = []
+    for name, ch in tests:
+        _, trades = ALR.simulate(b5, M.C, ch, messages=False)
+        out.append(line(name, stats(trades)) + halves(trades, b5))
+    span = f"{b5[0][0]:%b %d} - {b5[-1][0]:%b %d}"
+    return (f"🧪 ALR backtest {SYMBOL} 5m | {span} | {len(b5)} candles\n"
+            f"Default: Asia + prev-day pools, London+NY KZ, sweep + CHoCH, TP opposite pool (min 2R), risk 1%\n\n" + "\n".join(out))
+
+
 def halves(trades, bars):
     mid = bars[len(bars) // 2][0]
     a = sum(t["usc"] for t in trades if t["time"] < mid); b = sum(t["usc"] for t in trades if t["time"] >= mid)
@@ -96,11 +110,13 @@ def main():
     b15 = fetch_many("15min", 15, 1)
     b60 = fetch_many("1h", 60, 1)
     msgs = []
-    if STRAT in ("HA", "BOTH"):
+    if STRAT in ("HA", "BOTH", "ALL"):
         msgs.append(ha_report(b15, b60))
-    if STRAT in ("MSE", "BOTH"):
-        b5 = fetch_many("5min", 5, 3)
+    b5 = fetch_many("5min", 5, 3) if STRAT in ("MSE", "BOTH", "ALR", "ALL") else None
+    if STRAT in ("MSE", "BOTH", "ALL"):
         msgs.append(mse_report(b5, b15, b60))
+    if STRAT in ("ALR", "ALL"):
+        msgs.append(alr_report(b5))
     for m in msgs:
         m += "\n\nEach line: trades W/L, USC, R, DD = worst drop (USC), LS = longest losing streak, halves = 1st/2nd half USC."
         print(m)
