@@ -76,14 +76,14 @@ def mse_report(b5, b15, b60):
              ("All sessions", {"session_utc": ["00:00", "23:59"]}), ("Follow15+NoPD", {"direction_mode": "Follow 15m internal", "use_premium_discount": False})]
     out = []
     for name, ch in tests:
-        M.C.clear(); M.C.update(copy.deepcopy(base)); M.C.update(ch)
+        M.C.clear(); M.C.update(copy.deepcopy(base)); M.C.update(ch); M.C["balance_usc"] = 1e7
         _, _, status = M.run(b5, b15, b60)
         trades = [dict(time=t["time"], r=t["r"], usc=t["r"] * riskUsc) for t in status["trades"]]
         out.append(line(name, stats(trades)) + halves(trades, b5))
     M.C.clear(); M.C.update(base)
     span = f"{b5[0][0]:%b %d} - {b5[-1][0]:%b %d}"
     return (f"🧪 MSE v1.3 backtest {SYMBOL} 5m | {span} | {len(b5)} candles\n"
-            f"Default: A+ only, prem/disc on, TP {base['tp_r']}R, London only, risk {base['risk_pct']}% (USC approx)\n\n" + "\n".join(out))
+            f"Default: A+ only, prem/disc on, TP {base['tp_r']}R, London only. Every signal counted (no lot limit). USC = R x {base['risk_pct']}%\n\n" + "\n".join(out))
 
 
 def alr_report(b5):
@@ -92,11 +92,13 @@ def alr_report(b5):
              ("NY only", {"kz": "NY only"}), ("CHoCH in 6", {"arm_bars": 6}), ("CHoCH in 24", {"arm_bars": 24}), ("Max SL 2 ATR", {"max_sl_atr": 2.0})]
     out = []
     for name, ch in tests:
-        _, trades = ALR.simulate(b5, M.C, ch, messages=False)
+        _, trades = ALR.simulate(b5, M.C, dict(ch, ignore_lot=True), messages=False)
+        rk = M.C["balance_usc"] * 0.01
+        trades = [dict(t, usc=t["r"] * rk) for t in trades]
         out.append(line(name, stats(trades)) + halves(trades, b5))
     span = f"{b5[0][0]:%b %d} - {b5[-1][0]:%b %d}"
     return (f"🧪 ALR backtest {SYMBOL} 5m | {span} | {len(b5)} candles\n"
-            f"Default: Asia + prev-day pools, London+NY KZ, sweep + CHoCH, TP opposite pool (min 2R), risk 1%\n\n" + "\n".join(out))
+            f"Default: Asia + prev-day pools, London+NY KZ, sweep + CHoCH, TP opposite pool (min 2R)\nEvery signal counted (no lot limit). USC = R x 1% of your balance.\n\n" + "\n".join(out))
 
 
 def halves(trades, bars):

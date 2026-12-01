@@ -107,6 +107,8 @@ def simulate(b5, C, P=None, sym="XAUUSDc", messages=True):
                 tp = arm["tgt"] if P["tp_mode"] == "Opposite pool" else en + sg * P["fixed_r"] * risk
                 rr = (tp - en) * sg / risk if risk > 0 else 0
                 lot = math.floor(riskUsc / ((risk + spr) * contract) * 100 + 1e-9) / 100 if risk > 0 else 0
+                if P.get("ignore_lot"):
+                    lot = max(lot, 0.01)
                 if risk > 0 and risk <= P["max_sl_atr"] * a and rr >= P["min_rr"] and lot >= 0.01:
                     left = (dt.datetime.combine(d, dt.time(10 if arm["kz"] == "L" else 16), tzinfo=t.tzinfo) - t).total_seconds() / 300
                     pos = dict(dir=sg, en=en, sl=sl, tp=tp, risk=risk, lot=lot, bar=i, maxbars=int(left) + P["extra_bars"])
