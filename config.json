@@ -1,7 +1,7 @@
 {
  "data_symbol": "XAU/USD",
  "mt5_symbol": "XAUUSDc",
- "balance_usc": 811.68,
+ "balance_usc": 1000.0,
  "risk_pct": 1.0,
  "usc_per_dollar_per_lot": 100,
  "spread": 0.35,
@@ -72,7 +72,7 @@
   "min_score": 3,
   "risk_pct": 3.0,
   "max_orders": 1,
-  "max_r": 5.0,
+  "max_r": 4.0,
   "trail": true,
   "max_hold": 60,
   "min_sl_atr": 1.0,
