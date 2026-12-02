@@ -7,6 +7,7 @@ import bisect, datetime as dt, json, math, os, sys
 import requests
 from ha_strategy import run_ha
 from azc_strategy import run_azc
+from vpf_strategy import run_vpf
 
 UTC = dt.timezone.utc
 PH = dt.timezone(dt.timedelta(hours=8))
@@ -288,7 +289,7 @@ def main():
     b15 = fetch("15min", 15, 1500)
     b60 = fetch("1h", 60, 500)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
-    first = not (state.get("last_mse") or state.get("last_ha") or state.get("last_azc"))
+    first = not (state.get("last_mse") or state.get("last_ha") or state.get("last_azc") or state.get("last_vpf"))
     out = []
     if C.get("mse_on", True):
         ev, days, status = run(b5, b15, b60)
@@ -310,8 +311,15 @@ def main():
         if not state.get("last_azc"):
             state["last_azc"] = b15[-1][0].isoformat()
             tg(f"🤖 [AZC] signals online: 15m {A['sessions']}, min score {A['min_score']}, {A['max_orders']} order to {A['max_r']}R, risk {A['risk_pct']}% ({C['mt5_symbol']})")
+    V = C.get("vpf", {})
+    if V.get("on", False):
+        ev, _ = run_vpf(b15, C, C["mt5_symbol"])
+        out += [(t, m, "last_vpf") for t, m in ev]
+        if not state.get("last_vpf"):
+            state["last_vpf"] = b15[-1][0].isoformat()
+            tg(f"🤖 [VPF] signals online: 15m {V['sessions']}, swing {V['swing']}, {V['min_bos']} BoS, target = the high/low, risk {V['risk_pct']}% ({C['mt5_symbol']})")
     if first:
-        on = [n for n, f in (("MSE", C.get("mse_on", True)), ("HA", C["ha"].get("on", True)), ("AZC", A.get("on", False))) if f]
+        on = [n for n, f in (("MSE", C.get("mse_on", True)), ("HA", C["ha"].get("on", True)), ("AZC", A.get("on", False)), ("VPF", V.get("on", False))) if f]
         tg(f"🤖 Bot online: {' + '.join(on)} ({C['mt5_symbol']})")
     else:
         for t, msg, k in sorted(out, key=lambda x: x[0]):
@@ -319,7 +327,7 @@ def main():
             if last and t > dt.datetime.fromisoformat(last):
                 print(t, msg.replace("\n", " | "))
                 tg(msg)
-    for k in ("last_mse", "last_ha", "last_azc"):
+    for k in ("last_mse", "last_ha", "last_azc", "last_vpf"):
         if state.get(k + "_new"):
             state[k] = state.pop(k + "_new")
     json.dump(state, open(STATE, "w"), indent=1)

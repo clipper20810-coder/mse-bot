@@ -94,5 +94,24 @@
   "k_hi": 80,
   "vol_mult": 1.2,
   "room_r": 1.5
+ },
+ "vpf": {
+  "on": true,
+  "sessions": "All",
+  "swing": 4,
+  "min_bos": 2,
+  "fib_top": 0.5,
+  "fib_bot": 0.618,
+  "fib_kill": 0.786,
+  "need_poc": true,
+  "poc_tol": 0.15,
+  "min_rr": 1.5,
+  "sl_buf_atr": 0.2,
+  "max_sl_atr": 4.0,
+  "max_hold": 60,
+  "max_orders": 1,
+  "max_lot": 1.0,
+  "risk_pct": 3.0,
+  "alert_atr": 1.0
  }
 }
