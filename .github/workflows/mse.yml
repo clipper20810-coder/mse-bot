@@ -1,8 +1,7 @@
 name: MSE bot
 on:
   schedule:
-    - cron: '*/5 7-21 * * 1-5'
-    - cron: '0,5,10,15 22 * * 1-5'
+    - cron: '*/5 * * * 1-5'
   workflow_dispatch:
 permissions:
   contents: write
