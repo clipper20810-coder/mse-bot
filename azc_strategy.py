@@ -50,7 +50,7 @@ def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
     for i in range(15, N):
         K[i] = sum(raw[i - 2:i + 1]) / 3
     t60 = [b[0] for b in b60]; c60 = [b[4] for b in b60]; e60 = ema(c60, 50)
-    piv = P["pivot"]; tag = "[AZC]"; fp = lambda x: f"{x:.2f}"
+    piv = P["pivot"]; tag = P.get("tag", "[AZC]"); fp = lambda x: f"{x:.2f}"
     contract, spr = C["usc_per_dollar_per_lot"], C["spread"]
     riskUsc = C["balance_usc"] * P["risk_pct"] / 100
     nOrd, maxR, trail = P["max_orders"], P["max_r"], P["trail"]
@@ -60,6 +60,9 @@ def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
     pos = 0; aE = aSL = aD = aStep = None; aN = 0; aLot = 0.0; aBar = 0; hit = 0; real = 0.0; aG = 1
     events, trades = [], []
     start = max(piv * 2 + 1, 20)
+    useCh = P.get("entry") == "choch"; chPiv = P.get("ch_piv", 2); armBars = P.get("arm_bars", 6)
+    minSlSp = P.get("min_sl_spread", 0); maxDay = P.get("max_day", 999)
+    armD = 0; armExt = armCh = None; armBar = 0; armSc = 0; armWhy = ""; dayN = 0; lastPH2 = lastPL2 = None
     for i in range(N):
         t, o, h, l, c = T[i], O[i], H[i], L[i], Cl[i]
         # previous day (Manila day) - tracked from the first bar
@@ -68,6 +71,7 @@ def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
             if dRH is not None:
                 pdH, pdL = dRH, dRL
             dRH, dRL, dKey = h, l, key
+            dayN = 0
         else:
             dRH, dRL = max(dRH, h), min(dRL, l)
         a = atr[i]
@@ -180,48 +184,83 @@ def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
         scS = locS + wkS + enS + stS + dnT + pdSz + vOk + rmS
         nL = min(nOrd, int(math.floor(riskUsc / (0.01 * (slL + spr) * contract) + 1e-9)))
         nS = min(nOrd, int(math.floor(riskUsc / (0.01 * (slS + spr) * contract) + 1e-9)))
-        base = pos == 0 and not exitNow and sessOk
-        okB = base and locB >= 1 and c > o and scB >= P["min_score"] and slL <= P["max_sl_atr"] * a and nL >= 1 and (not P["trend_only"] or upT)
-        okS = base and locS >= 1 and c < o and scS >= P["min_score"] and slS <= P["max_sl_atr"] * a and nS >= 1 and (not P["trend_only"] or dnT)
-        buy = okB and (not okS or scB >= scS)
-        sell = okS and not buy
+        # minor swings for the CHoCH stage
+        if i >= 2 * chPiv:
+            jj = i - chPiv
+            if H[jj] > max(H[jj - chPiv:jj]) and H[jj] >= max(H[jj + 1:i + 1]): lastPH2 = H[jj]
+            if L[jj] < min(L[jj - chPiv:jj]) and L[jj] <= min(L[jj + 1:i + 1]): lastPL2 = L[jj]
+        whyB = " ".join(w for w, f in (("OB", tO), ("Demand", tD), ("Support", tS), ("PDL-sweep", tP)) if f) + " | " + " ".join(w for w, f in (("Wick", wkB), ("Engulf", enB), ("Stoch", stB), ("1H-up", upT), ("Discount", pdBz), ("Vol", vOk), ("Room", rmB)) if f)
+        whyS = " ".join(w for w, f in (("OB", tQ), ("Supply", tU), ("Resistance", tR), ("PDH-sweep", tH)) if f) + " | " + " ".join(w for w, f in (("Wick", wkS), ("Engulf", enS), ("Stoch", stS), ("1H-down", dnT), ("Premium", pdSz), ("Vol", vOk), ("Room", rmS)) if f)
+        base = pos == 0 and not exitNow and sessOk and dayN < maxDay
+        armB0 = base and armD == 0 and locB >= 1 and scB >= P["min_score"] and (not P["trend_only"] or upT)
+        armS0 = base and armD == 0 and locS >= 1 and scS >= P["min_score"] and (not P["trend_only"] or dnT)
+        buy = sell = False; d = n = sc = 0; why = ""
+        if useCh:
+            if armD == 1: armExt = min(armExt, l)
+            elif armD == -1: armExt = max(armExt, h)
+            chB = armD == 1 and c > armCh and c > o
+            chS = armD == -1 and c < armCh and c < o
+            dCh = 0.0
+            if armD == 1: dCh = max(c - (armExt - buf), P["min_sl_atr"] * a, minSlSp * spr)
+            elif armD == -1: dCh = max((armExt + buf) - c, P["min_sl_atr"] * a, minSlSp * spr)
+            nCh = min(nOrd, int(math.floor(riskUsc / (0.01 * (dCh + spr) * contract) + 1e-9))) if dCh > 0 else 0
+            okCh = (chB or chS) and base and dCh <= P["max_sl_atr"] * a and nCh >= 1
+            armKill = armD != 0 and not okCh and (i - armBar >= armBars or chB or chS or not sessOk or pos != 0)
+            if okCh:
+                buy, sell = armD == 1, armD == -1
+                d, n, sc, why = dCh, nCh, armSc, armWhy
+            armDir0 = (1 if armB0 and (not armS0 or scB >= scS) else -1 if armS0 else 0) if armD == 0 else 0
+            if armDir0:
+                armExt = l if armDir0 == 1 else h
+                if armDir0 == 1: armCh = lastPH2 if lastPH2 is not None and lastPH2 > c else max(H[i - 2:i + 1])
+                else: armCh = lastPL2 if lastPL2 is not None and lastPL2 < c else min(L[i - 2:i + 1])
+                armBar, armSc, armWhy = i, (scB if armDir0 == 1 else scS), (whyB if armDir0 == 1 else whyS)
+                if P["one_use"]:
+                    if armDir0 == 1:
+                        if tS: sT = sB = None
+                        if tO: oT = oB = None
+                        if tD: dT = dB = None
+                    else:
+                        if tR: rT = rB = None
+                        if tQ: qT = qB = None
+                        if tU: uT = uB = None
+            armD = 0 if (buy or sell or armKill) else (armDir0 if armDir0 else armD)
+        else:
+            okB = armB0 and c > o and slL <= P["max_sl_atr"] * a and nL >= 1
+            okS = armS0 and c < o and slS <= P["max_sl_atr"] * a and nS >= 1
+            buy = okB and (not okS or scB >= scS)
+            sell = okS and not buy
+            if buy or sell:
+                d, n, sc, why = (slL, nL, scB, whyB) if buy else (slS, nS, scS, whyS)
+                if P["one_use"]:
+                    if buy:
+                        if tS: sT = sB = None
+                        if tO: oT = oB = None
+                        if tD: dT = dB = None
+                    else:
+                        if tR: rT = rB = None
+                        if tQ: qT = qB = None
+                        if tU: uT = uB = None
         if buy or sell:
+            dayN += 1
             sg = 1 if buy else -1
-            d = slL if buy else slS
-            n = nL if buy else nS
-            sc = scB if buy else scS
             g = 3 if sc >= 7 else 2 if sc >= 5 else 1
             lot = max(0.01, min(P["max_lot"], math.floor(riskUsc / (n * (d + spr) * contract) * 100 + 1e-9) / 100))
             step = maxR / n * d
             pos, aE, aD, aStep, aN, aLot, aBar, hit, real, aG = sg, c, d, step, n, lot, i, 0, 0.0, g
             aSL = c - sg * d
-            if buy:
-                why = " ".join(w for w, f in (("OB", tO), ("Demand", tD), ("Support", tS), ("PDL-sweep", tP)) if f)
-                why += " | " + " ".join(w for w, f in (("Wick", wkB), ("Engulf", enB), ("Stoch", stB), ("1H-up", upT), ("Discount", pdBz), ("Vol", vOk), ("Room", rmB)) if f)
-            else:
-                why = " ".join(w for w, f in (("OB", tQ), ("Supply", tU), ("Resistance", tR), ("PDH-sweep", tH)) if f)
-                why += " | " + " ".join(w for w, f in (("Wick", wkS), ("Engulf", enS), ("Stoch", stS), ("1H-down", dnT), ("Premium", pdSz), ("Vol", vOk), ("Room", rmS)) if f)
             tps = " / ".join(fp(c + sg * kk * step) for kk in range(1, n + 1))
             risk = n * lot * (d + spr) * contract
             msgs.append(f"{'🟢' if sg == 1 else '🔴'} {tag} {'BUY' if sg == 1 else 'SELL'} NOW {sym} ~{fp(c)}\n"
                         f"Grade {'ABC'[3 - g]} ({sc}/11): {why}\n"
                         f"{n} x {lot:.2f} lot (risk ~{risk:.0f} USC)\nSL {fp(aSL)}\nTP {tps}")
-            if P["one_use"]:
-                if buy:
-                    if tS: sT = sB = None
-                    if tO: oT = oB = None
-                    if tD: dT = dB = None
-                else:
-                    if tR: rT = rB = None
-                    if tQ: qT = qB = None
-                    if tU: uT = uB = None
         if msgs and messages:
             events.append((t, "\n\n".join(msgs)))
     return events, trades
 
 
-def run_azc(bars, b60, C, sym):
-    events, trades = simulate(bars, b60, C, C["azc"], sym)
+def run_azc(bars, b60, C, sym, key="azc"):
+    events, trades = simulate(bars, b60, C, C[key], sym)
     days = {}
     for tr_ in trades:
         k = str(tr_["time"].date())

@@ -17,6 +17,7 @@ STATE = os.path.join(ROOT, "state.json")
 TD_KEY = os.environ.get("TD_API_KEY", "")
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
 TG_CHAT = os.environ.get("TG_CHAT_ID", "")
+TG_CHAT_AZS = os.environ.get("TG_CHAT_ID_AZS", "")  # optional 2nd channel for AZS watch signals
 
 
 # ---------------- data ----------------
@@ -33,6 +34,21 @@ def fetch(interval, minutes, size):
             bars.append((t, float(v["open"]), float(v["high"]), float(v["low"]), float(v["close"])))
     bars.sort(key=lambda b: b[0])
     return bars
+
+
+def agg15(b5):
+    now = dt.datetime.now(UTC)
+    out, cur = [], None
+    for t, o, h, l, c in b5:
+        k = t.replace(minute=t.minute - t.minute % 15, second=0, microsecond=0)
+        if cur and cur[0] == k:
+            cur = [k, cur[1], max(cur[2], h), min(cur[3], l), c]
+        else:
+            if cur: out.append(tuple(cur))
+            cur = [k, o, h, l, c]
+    if cur and cur[0] + dt.timedelta(minutes=15) <= now:
+        out.append(tuple(cur))
+    return out
 
 
 # ---------------- indicators (Pine equivalents) ----------------
@@ -279,14 +295,38 @@ def find_chat():
         tg(f"🤖 MSE bot connected. Save this as the TG_CHAT_ID secret: {cid}", chat=cid)
 
 
+def find_azs_chat(state):
+    """AZS channel not saved yet: post its chat id into any NEW chat the bot sees (once per chat)."""
+    try:
+        r = requests.get(f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates", timeout=20).json()
+    except Exception as e:
+        print("getUpdates failed:", e); return
+    told = set(state.get("azs_told", []))
+    for u in r.get("result", []):
+        for k in ("message", "channel_post", "my_chat_member"):
+            if k in u:
+                cid = u[k]["chat"]["id"]
+                if str(cid) != str(TG_CHAT) and str(cid) not in told:
+                    tg(f"👁 AZS watch channel found. Save this as the TG_CHAT_ID_AZS secret: {cid}", chat=cid)
+                    print("FOUND AZS CHAT", cid)
+                    told.add(str(cid))
+    state["azs_told"] = sorted(told)
+
+
 def main():
     if TG_TOKEN and not TG_CHAT:
         find_chat()
         return
     if not TD_KEY:
         raise SystemExit("Missing TD_API_KEY secret")
-    b5 = fetch("5min", 5, 600)
-    b15 = fetch("15min", 15, 1500)
+    need5 = C.get("mse_on", True) or (C["ha"].get("on", True) and C["ha"]["timeframe"] == "5min")
+    S = C.get("azs", {})
+    if S.get("on", False):  # AZS needs 5m: fetch 5m once and build 15m from it (2 credits per run, 800/day free)
+        b5 = fetch("5min", 5, 5000)
+        b15 = agg15(b5)
+    else:
+        b5 = fetch("5min", 5, 600) if need5 else None  # skip to save Twelve Data credits (800/day free)
+        b15 = fetch("15min", 15, 1500)
     b60 = fetch("1h", 60, 500)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     first = not (state.get("last_mse") or state.get("last_ha") or state.get("last_azc") or state.get("last_vpf"))
@@ -315,9 +355,21 @@ def main():
     if V.get("on", False):
         ev, _ = run_vpf(b15, C, C["mt5_symbol"])
         out += [(t, m, "last_vpf") for t, m in ev]
+        state["last_vpf_new"] = b15[-1][0].isoformat()
         if not state.get("last_vpf"):
             state["last_vpf"] = b15[-1][0].isoformat()
             tg(f"🤖 [VPF] signals online: 15m {V['sessions']}, swing {V['swing']}, {V['min_bos']} BoS, target = the high/low, risk {V['risk_pct']}% ({C['mt5_symbol']})")
+    if S.get("on", False):
+        ev, _ = run_azc(b5, b60, C, C["mt5_symbol"], key="azs")
+        out += [(t, m, "last_azs") for t, m in ev]
+        state["last_azs_new"] = b5[-1][0].isoformat()
+        if not TG_CHAT_AZS and TG_TOKEN:
+            find_azs_chat(state)
+        if not state.get("last_azs"):
+            state["last_azs"] = b5[-1][0].isoformat()
+        if state.get("azs_chat") != (TG_CHAT_AZS or "main"):
+            state["azs_chat"] = TG_CHAT_AZS or "main"
+            tg(f"👁 [AZS] WATCH-ONLY scalp signals online: 5m {S['sessions']}, tap + CHoCH, TP {S['max_r']}R (test - do not trade yet)", chat=TG_CHAT_AZS or None)
     if first:
         on = [n for n, f in (("MSE", C.get("mse_on", True)), ("HA", C["ha"].get("on", True)), ("AZC", A.get("on", False)), ("VPF", V.get("on", False))) if f]
         tg(f"🤖 Bot online: {' + '.join(on)} ({C['mt5_symbol']})")
@@ -326,8 +378,8 @@ def main():
             last = state.get(k)
             if last and t > dt.datetime.fromisoformat(last):
                 print(t, msg.replace("\n", " | "))
-                tg(msg)
-    for k in ("last_mse", "last_ha", "last_azc", "last_vpf"):
+                tg(msg, chat=(TG_CHAT_AZS or None) if k == "last_azs" else None)
+    for k in ("last_mse", "last_ha", "last_azc", "last_vpf", "last_azs"):
         if state.get(k + "_new"):
             state[k] = state.pop(k + "_new")
     json.dump(state, open(STATE, "w"), indent=1)
