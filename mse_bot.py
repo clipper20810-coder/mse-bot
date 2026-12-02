@@ -6,6 +6,7 @@ Runs every 5 min (GitHub Actions), replays recent bars, sends new events to Tele
 import bisect, datetime as dt, json, math, os, sys
 import requests
 from ha_strategy import run_ha
+from azc_strategy import run_azc
 
 UTC = dt.timezone.utc
 PH = dt.timezone(dt.timedelta(hours=8))
@@ -284,10 +285,10 @@ def main():
     if not TD_KEY:
         raise SystemExit("Missing TD_API_KEY secret")
     b5 = fetch("5min", 5, 600)
-    b15 = fetch("15min", 15, 500)
-    b60 = fetch("1h", 60, 400)
+    b15 = fetch("15min", 15, 1500)
+    b60 = fetch("1h", 60, 500)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
-    first = not state.get("last_mse")
+    first = not (state.get("last_mse") or state.get("last_ha") or state.get("last_azc"))
     out = []
     if C.get("mse_on", True):
         ev, days, status = run(b5, b15, b60)
@@ -300,15 +301,25 @@ def main():
         out += [(t, m, "last_ha") for t, m in ev]
         state["ha_days"] = {str(k): v for k, v in sorted(days.items())[-5:]}
         state["last_ha_new"] = hb[-1][0].isoformat()
+    A = C.get("azc", {})
+    if A.get("on", False):
+        ev, days = run_azc(b15, b60, C, C["mt5_symbol"])
+        out += [(t, m, "last_azc") for t, m in ev]
+        state["azc_days"] = {str(k): v for k, v in sorted(days.items())[-5:]}
+        state["last_azc_new"] = b15[-1][0].isoformat()
+        if not state.get("last_azc"):
+            state["last_azc"] = b15[-1][0].isoformat()
+            tg(f"🤖 [AZC] signals online: 15m {A['sessions']}, min score {A['min_score']}, {A['max_orders']} order to {A['max_r']}R, risk {A['risk_pct']}% ({C['mt5_symbol']})")
     if first:
-        tg(f"🤖 Bot online: [MSE] 5m London only + [HA] {C['ha']['timeframe']} {C['ha']['sessions']} ({C['mt5_symbol']})")
+        on = [n for n, f in (("MSE", C.get("mse_on", True)), ("HA", C["ha"].get("on", True)), ("AZC", A.get("on", False))) if f]
+        tg(f"🤖 Bot online: {' + '.join(on)} ({C['mt5_symbol']})")
     else:
         for t, msg, k in sorted(out, key=lambda x: x[0]):
             last = state.get(k)
             if last and t > dt.datetime.fromisoformat(last):
                 print(t, msg.replace("\n", " | "))
                 tg(msg)
-    for k in ("last_mse", "last_ha"):
+    for k in ("last_mse", "last_ha", "last_azc"):
         if state.get(k + "_new"):
             state[k] = state.pop(k + "_new")
     json.dump(state, open(STATE, "w"), indent=1)
