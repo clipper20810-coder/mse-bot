@@ -8,6 +8,7 @@ import requests
 from ha_strategy import run_ha
 from azc_strategy import run_azc
 from vpf_strategy import run_vpf
+import news
 
 UTC = dt.timezone.utc
 PH = dt.timezone(dt.timedelta(hours=8))
@@ -374,9 +375,15 @@ def main():
         on = [n for n, f in (("MSE", C.get("mse_on", True)), ("HA", C["ha"].get("on", True)), ("AZC", A.get("on", False)), ("VPF", V.get("on", False))) if f]
         tg(f"🤖 Bot online: {' + '.join(on)} ({C['mt5_symbol']})")
     else:
+        NW = C.get("news", {})
+        events = news.alerts(state, NW, tg) if NW.get("on", False) else []
+        nowu = dt.datetime.now(UTC)
         for t, msg, k in sorted(out, key=lambda x: x[0]):
             last = state.get(k)
             if last and t > dt.datetime.fromisoformat(last):
+                e = news.in_window(nowu, events, NW.get("window_min", 15)) if events else None
+                if e and ("NOW" in msg or "LIMIT" in msg or "zone touched" in msg):
+                    msg = f"⚠️ NEWS WINDOW ({e['cur']} {e['title']}) - SKIP this signal, log it as 'news skip'\n\n" + msg
                 print(t, msg.replace("\n", " | "))
                 tg(msg, chat=(TG_CHAT_AZS or None) if k == "last_azs" else None)
     for k in ("last_mse", "last_ha", "last_azc", "last_vpf", "last_azs"):
