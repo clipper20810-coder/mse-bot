@@ -94,7 +94,7 @@
   "k_hi": 80,
   "vol_mult": 1.2,
   "room_r": 1.5,
-  "loss_stop": 3
+  "loss_stop": 4
  },
  "vpf": {
   "on": true,
@@ -114,7 +114,7 @@
   "max_lot": 1.0,
   "risk_pct": 2.0,
   "alert_atr": 1.0,
-  "loss_stop": 3
+  "loss_stop": 4
  },
  "azs": {
   "on": true,
