@@ -93,7 +93,8 @@
   "k_lo": 20,
   "k_hi": 80,
   "vol_mult": 1.2,
-  "room_r": 1.5
+  "room_r": 1.5,
+  "loss_stop": 3
  },
  "vpf": {
   "on": true,
@@ -112,7 +113,8 @@
   "max_orders": 1,
   "max_lot": 1.0,
   "risk_pct": 2.0,
-  "alert_atr": 1.0
+  "alert_atr": 1.0,
+  "loss_stop": 3
  },
  "azs": {
   "on": true,

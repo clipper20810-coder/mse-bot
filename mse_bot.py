@@ -314,6 +314,54 @@ def find_azs_chat(state):
     state["azs_told"] = sorted(told)
 
 
+EXIT_WORDS = ("STOPPED", "TARGET HIT", "ALL TP HIT", "CLOSE NOW", "Trailed SL")
+
+
+def _kind(part):
+    if part.startswith("🛑"):
+        return "info"
+    if (" NOW " in part and ("BUY" in part or "SELL" in part)) or "zone touched" in part:
+        return "entry"
+    if any(w in part for w in EXIT_WORDS):
+        return "exit"
+    if " TP" in part and " hit" in part:
+        return "tp"
+    return "info"
+
+
+def filter_ghost(opn, k, t, msg):
+    """Drop TP/close messages for trades whose entry was never posted (replay 'ghost' trades
+    caused by data revisions or a moving history window). Parts are processed in order."""
+    keep = []
+    for part in msg.split("\n\n"):
+        kd = _kind(part)
+        if kd == "entry":
+            opn[k] = t.isoformat()
+        elif kd in ("exit", "tp") and not opn.get(k):
+            print("skip ghost:", t, part.replace("\n", " | "))
+            continue
+        if kd == "exit":
+            opn.pop(k, None)
+        keep.append(part)
+    return "\n\n".join(keep)
+
+
+def seed_open(out, state):
+    """First run with ghost filtering: mark trades that are open now and whose entry was already sent."""
+    opn = {}
+    for t, msg, k in sorted(out, key=lambda x: x[0]):
+        if k not in ("last_azc", "last_vpf", "last_azs"):
+            continue
+        for part in msg.split("\n\n"):
+            kd = _kind(part)
+            if kd == "entry":
+                opn[k] = t.isoformat()
+            elif kd == "exit":
+                opn.pop(k, None)
+    last = {k: state.get(k) for k in opn}
+    return {k: v for k, v in opn.items() if last[k] and dt.datetime.fromisoformat(v) <= dt.datetime.fromisoformat(last[k])}
+
+
 def main():
     if TG_TOKEN and not TG_CHAT:
         find_chat()
@@ -344,24 +392,50 @@ def main():
         state["ha_days"] = {str(k): v for k, v in sorted(days.items())[-5:]}
         state["last_ha_new"] = hb[-1][0].isoformat()
     A = C.get("azc", {})
+    V = C.get("vpf", {})
+    stop = max(A.get("loss_stop", 0), V.get("loss_stop", 0))
+    lossA, lossV = [], []
+    evA = evV = []
+    daysA = {}
+    # AZC and VPF share one daily loss stop: replay both, feeding each the other's losses until stable
+    for _ in range(4 if stop else 1):
+        if A.get("on", False):
+            evA, daysA, trA = run_azc(b15, b60, C, C["mt5_symbol"], ext_losses=lossV)
+            newA = [x["time"] for x in trA if x["usc"] <= 0]
+        else:
+            newA = []
+        if V.get("on", False):
+            evV, trV = run_vpf(b15, C, C["mt5_symbol"], ext_losses=newA)
+            newV = [x["time"] for x in trV if x["usc"] <= 0]
+        else:
+            newV = []
+        if newA == lossA and newV == lossV:
+            break
+        lossA, lossV = newA, newV
+    if stop:
+        allL = sorted(lossA + lossV)
+        for i, t in enumerate(allL):
+            d = t.astimezone(PH).date()
+            if sum(1 for x in allL[:i + 1] if x.astimezone(PH).date() == d) == stop:
+                out.append((t, f"🛑 {stop} losses today (AZC + VPF) - no new trades until tomorrow. Open trades: keep SL/TP.", "last_azc"))
     if A.get("on", False):
-        ev, days = run_azc(b15, b60, C, C["mt5_symbol"])
-        out += [(t, m, "last_azc") for t, m in ev]
-        state["azc_days"] = {str(k): v for k, v in sorted(days.items())[-5:]}
+        out += [(t, m, "last_azc") for t, m in evA]
+        state["azc_days"] = {str(k): v for k, v in sorted(daysA.items())[-5:]}
         state["last_azc_new"] = b15[-1][0].isoformat()
         if not state.get("last_azc"):
             state["last_azc"] = b15[-1][0].isoformat()
             tg(f"🤖 [AZC] signals online: 15m {A['sessions']}, min score {A['min_score']}, {A['max_orders']} order to {A['max_r']}R, risk {A['risk_pct']}% ({C['mt5_symbol']})")
-    V = C.get("vpf", {})
     if V.get("on", False):
-        ev, _ = run_vpf(b15, C, C["mt5_symbol"])
-        out += [(t, m, "last_vpf") for t, m in ev]
+        out += [(t, m, "last_vpf") for t, m in evV]
         state["last_vpf_new"] = b15[-1][0].isoformat()
         if not state.get("last_vpf"):
             state["last_vpf"] = b15[-1][0].isoformat()
             tg(f"🤖 [VPF] signals online: 15m {V['sessions']}, swing {V['swing']}, {V['min_bos']} BoS, target = the high/low, risk {V['risk_pct']}% ({C['mt5_symbol']})")
+    if stop and state.get("loss_stop_on") != stop:
+        state["loss_stop_on"] = stop
+        tg(f"🛑 New rule: after {stop} losing trades in one day (AZC + VPF together), no new trades until the next day (Manila time).")
     if S.get("on", False):
-        ev, _ = run_azc(b5, b60, C, C["mt5_symbol"], key="azs")
+        ev, _, _ = run_azc(b5, b60, C, C["mt5_symbol"], key="azs")
         out += [(t, m, "last_azs") for t, m in ev]
         state["last_azs_new"] = b5[-1][0].isoformat()
         if not TG_CHAT_AZS and TG_TOKEN:
@@ -378,12 +452,18 @@ def main():
         NW = C.get("news", {})
         events = news.alerts(state, NW, tg) if NW.get("on", False) else []
         nowu = dt.datetime.now(UTC)
+        if "open_sent" not in state:
+            state["open_sent"] = seed_open(out, state)
         for t, msg, k in sorted(out, key=lambda x: x[0]):
             last = state.get(k)
             if last and t > dt.datetime.fromisoformat(last):
                 e = news.in_window(nowu, events, NW.get("window_min", 15)) if events else None
                 if e and ("NOW" in msg or "LIMIT" in msg or "zone touched" in msg):
                     msg = f"⚠️ NEWS WINDOW ({e['cur']} {e['title']}) - SKIP this signal, log it as 'news skip'\n\n" + msg
+                if k in ("last_azc", "last_vpf", "last_azs"):
+                    msg = filter_ghost(state.setdefault("open_sent", {}), k, t, msg)
+                    if not msg:
+                        continue
                 print(t, msg.replace("\n", " | "))
                 tg(msg, chat=(TG_CHAT_AZS or None) if k == "last_azs" else None)
     for k in ("last_mse", "last_ha", "last_azc", "last_vpf", "last_azs"):

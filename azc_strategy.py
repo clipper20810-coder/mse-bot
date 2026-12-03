@@ -34,7 +34,16 @@ def ema(x, n):
     return out
 
 
-def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
+def loss_blocked(t, own, ext, stop):
+    """True when `stop` losses (AZC + VPF together) already closed earlier today (Manila day)."""
+    if not stop:
+        return False
+    d = t.astimezone(PH).date()
+    return sum(1 for x in list(own) + list(ext or []) if x < t and x.astimezone(PH).date() == d) >= stop
+
+
+def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True, ext_losses=None):
+    lossStop = P.get("loss_stop", 0); ownLoss = []
     """Returns (events, trades). trades = list of dicts with time, usc, r, grade."""
     T = [b[0] for b in bars]; O = [b[1] for b in bars]; H = [b[2] for b in bars]
     L = [b[3] for b in bars]; Cl = [b[4] for b in bars]; N = len(bars)
@@ -148,6 +157,7 @@ def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
                 usc = net * aLot * contract
                 r = net / (aN * aD)
                 trades.append(dict(time=t, usc=usc, r=r, grade=aG))
+                if usc <= 0: ownLoss.append(t)
                 kind = ("ALL TP HIT" if allDone else "STOPPED" if slHit and hitBefore == 0
                         else f"Trailed SL after TP{hitBefore}" if slHit else "CLOSE NOW - time limit")
                 msgs.append(f"{'🏁' if net > 0 else '❌'} {tag} {kind} {usc:+.0f} USC ({r:+.1f}R)")
@@ -191,7 +201,7 @@ def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
             if L[jj] < min(L[jj - chPiv:jj]) and L[jj] <= min(L[jj + 1:i + 1]): lastPL2 = L[jj]
         whyB = " ".join(w for w, f in (("OB", tO), ("Demand", tD), ("Support", tS), ("PDL-sweep", tP)) if f) + " | " + " ".join(w for w, f in (("Wick", wkB), ("Engulf", enB), ("Stoch", stB), ("1H-up", upT), ("Discount", pdBz), ("Vol", vOk), ("Room", rmB)) if f)
         whyS = " ".join(w for w, f in (("OB", tQ), ("Supply", tU), ("Resistance", tR), ("PDH-sweep", tH)) if f) + " | " + " ".join(w for w, f in (("Wick", wkS), ("Engulf", enS), ("Stoch", stS), ("1H-down", dnT), ("Premium", pdSz), ("Vol", vOk), ("Room", rmS)) if f)
-        base = pos == 0 and not exitNow and sessOk and dayN < maxDay
+        base = pos == 0 and not exitNow and sessOk and dayN < maxDay and not loss_blocked(t, ownLoss, ext_losses, lossStop)
         armB0 = base and armD == 0 and locB >= 1 and scB >= P["min_score"] and (not P["trend_only"] or upT)
         armS0 = base and armD == 0 and locS >= 1 and scS >= P["min_score"] and (not P["trend_only"] or dnT)
         buy = sell = False; d = n = sc = 0; why = ""
@@ -259,11 +269,11 @@ def simulate(bars, b60, C, P, sym="XAUUSDc", messages=True):
     return events, trades
 
 
-def run_azc(bars, b60, C, sym, key="azc"):
-    events, trades = simulate(bars, b60, C, C[key], sym)
+def run_azc(bars, b60, C, sym, key="azc", ext_losses=None):
+    events, trades = simulate(bars, b60, C, C[key], sym, ext_losses=ext_losses)
     days = {}
     for tr_ in trades:
         k = str(tr_["time"].date())
         w, l_, r, n = days.get(k, (0, 0, 0.0, 0))
         days[k] = (w + (tr_["usc"] > 0), l_ + (tr_["usc"] <= 0), round(r + tr_["r"], 2), n + 1)
-    return events, days
+    return events, days, trades

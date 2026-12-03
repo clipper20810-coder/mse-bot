@@ -19,7 +19,16 @@ def rma(x, n):
     return out
 
 
-def simulate(bars, C, P, sym="XAUUSDc", messages=True):
+def loss_blocked(t, own, ext, stop):
+    """True when `stop` losses (AZC + VPF together) already closed earlier today (Manila day)."""
+    if not stop:
+        return False
+    d = t.astimezone(PH).date()
+    return sum(1 for x in list(own) + list(ext or []) if x < t and x.astimezone(PH).date() == d) >= stop
+
+
+def simulate(bars, C, P, sym="XAUUSDc", messages=True, ext_losses=None):
+    lossStop = P.get("loss_stop", 0); ownLoss = []
     T = [b[0] for b in bars]; O = [b[1] for b in bars]; H = [b[2] for b in bars]
     L = [b[3] for b in bars]; Cl = [b[4] for b in bars]; N = len(bars)
     tr = [H[0] - L[0]] + [max(H[i] - L[i], abs(H[i] - Cl[i - 1]), abs(L[i] - Cl[i - 1])) for i in range(1, N)]
@@ -110,11 +119,13 @@ def simulate(bars, C, P, sym="XAUUSDc", messages=True):
                 net = real - aN * spr
                 usc = net * aLot * contract; r = net / (aN * aD)
                 trades.append(dict(time=t, usc=usc, r=r))
+                if usc <= 0: ownLoss.append(t)
                 kind = "TARGET HIT" if allDone else "STOPPED" if slHit else "CLOSE NOW - time limit"
                 msgs.append(f"{'🏁' if net > 0 else '❌'} {tag} {kind} {usc:+.0f} USC ({r:+.1f}R)")
                 pos = 0; hit = 0; real = 0.0
         # ---- entry (touch of the zone edge) ----
-        if zoneOk and not killNow and pos == 0 and not exitNow and sessOk and ((l <= zEdge) if d_ == 1 else (h >= zEdge)):
+        blk = loss_blocked(t, ownLoss, ext_losses, lossStop)
+        if zoneOk and not killNow and pos == 0 and not exitNow and sessOk and not blk and ((l <= zEdge) if d_ == 1 else (h >= zEdge)):
             gE = min(o, zEdge) if d_ == 1 else max(o, zEdge)
             gSL = zFar - d_ * (P["sl_buf_atr"] * a + spr)
             gD = abs(gE - gSL); gTP = legEndPrev
@@ -130,6 +141,7 @@ def simulate(bars, C, P, sym="XAUUSDc", messages=True):
                 if (l <= gSL) if d_ == 1 else (h >= gSL):
                     usc = -(gD + spr) * lot * contract * gN; r = -(gD + spr) / gD
                     trades.append(dict(time=t, usc=usc, r=r))
+                    ownLoss.append(t)
                     msgs.append(f"❌ {tag} STOPPED same candle {usc:+.0f} USC ({r:+.1f}R)")
                 else:
                     pos, aE, aSL, aD, aN, aLot, aBar, hit, real = d_, gE, gSL, gD, gN, lot, i, 0, 0.0
@@ -137,7 +149,7 @@ def simulate(bars, C, P, sym="XAUUSDc", messages=True):
                 zoneOk = False
         # ---- limit heads-up / move / cancel ----
         near = zoneOk and abs(c - zEdge) <= P["alert_atr"] * a
-        if zoneOk and pos == 0 and not killNow and (near or ann is not None):
+        if zoneOk and pos == 0 and not killNow and not blk and (near or ann is not None):
             slp = zFar - d_ * (P["sl_buf_atr"] * a + spr)
             side = "BUY" if d_ == 1 else "SELL"
             if ann is None:
@@ -156,6 +168,6 @@ def simulate(bars, C, P, sym="XAUUSDc", messages=True):
     return events, trades
 
 
-def run_vpf(bars, C, sym):
-    events, trades = simulate(bars, C, C["vpf"], sym)
+def run_vpf(bars, C, sym, ext_losses=None):
+    events, trades = simulate(bars, C, C["vpf"], sym, ext_losses=ext_losses)
     return events, trades
