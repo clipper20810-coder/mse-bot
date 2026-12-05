@@ -1,6 +1,6 @@
 """One-time history download for long backtests (run by the 'History' workflow, not the bot).
 Pages Twelve Data backwards 5000 candles at a time and saves CSVs into data/.
-v2: 4 years of gold + silver, 15m and 1h. Uses about 70 API credits in total (free plan: 800/day, 8/min), so it waits 9 s between requests."""
+v3: 4 years of 1H data for 10 other markets. Uses about 50 API credits in total (free plan: 800/day, 8/min), so it waits 9 s between requests."""
 import csv, datetime as dt, json, os, time
 import requests
 
@@ -41,7 +41,7 @@ def pull(interval, fname, symbol=None):
     time.sleep(9)
 
 
-pull("15min", "xau_15m_long.csv")
-pull("1h", "xau_1h_long.csv")
-pull("15min", "xag_15m_long.csv", "XAG/USD")
-pull("1h", "xag_1h_long.csv", "XAG/USD")
+# v3: other markets for the COUNCIL test (1H only, 4 years). Symbols the free plan refuses are skipped and logged.
+for sym, f in (("EUR/USD", "eurusd"), ("GBP/USD", "gbpusd"), ("USD/JPY", "usdjpy"), ("AUD/USD", "audusd"),
+               ("BTC/USD", "btcusd"), ("ETH/USD", "ethusd"), ("SPY", "spy"), ("QQQ", "qqq"), ("XAG/USD", "xagusd"), ("WTI/USD", "wti")):
+    pull("1h", f + "_1h_long.csv", sym)
