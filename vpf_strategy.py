@@ -101,6 +101,8 @@ def simulate(bars, C, P, sym="XAUUSDc", messages=True, ext_losses=None):
         m = P["sessions"]
         sessOk = (m == "All" or (m == "London + NY" and (inLon or inNY)) or (m == "London only" and inLon)
                   or (m == "NY only" and inNY) or (m == "Asia only" and inAsia))
+        nx = P.get("no_entry_utc")  # v2: no new entries in these UTC hours (late NY fade, tested on 14 months)
+        late = bool(nx) and (nx[0] <= t.hour < nx[1])
         msgs = []; exitNow = False
         # ---- manage open position ----
         if pos != 0:
@@ -124,7 +126,7 @@ def simulate(bars, C, P, sym="XAUUSDc", messages=True, ext_losses=None):
                 msgs.append(f"{'🏁' if net > 0 else '❌'} {tag} {kind} {usc:+.0f} USC ({r:+.1f}R)")
                 pos = 0; hit = 0; real = 0.0
         # ---- entry (touch of the zone edge) ----
-        blk = loss_blocked(t, ownLoss, ext_losses, lossStop)
+        blk = loss_blocked(t, ownLoss, ext_losses, lossStop) or late
         if zoneOk and not killNow and pos == 0 and not exitNow and sessOk and not blk and ((l <= zEdge) if d_ == 1 else (h >= zEdge)):
             gE = min(o, zEdge) if d_ == 1 else max(o, zEdge)
             gSL = zFar - d_ * (P["sl_buf_atr"] * a + spr)

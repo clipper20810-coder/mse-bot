@@ -3,11 +3,12 @@ Market Shift Entry model: 1H swing + 15m internal bias -> 15m zone + premium/dis
 -> 5m liquidity sweep -> 5m body-close market shift -> limit at new 5m zone.
 Runs every 5 min (GitHub Actions), replays recent bars, sends new events to Telegram.
 """
-import bisect, datetime as dt, json, math, os, sys
+import bisect, datetime as dt, json, math, os, re, sys
 import requests
 from ha_strategy import run_ha
 from azc_strategy import run_azc
 from vpf_strategy import run_vpf
+from council_strategy import run_council, simulate as council_sim
 import news
 
 UTC = dt.timezone.utc
@@ -22,9 +23,9 @@ TG_CHAT_AZS = os.environ.get("TG_CHAT_ID_AZS", "")  # optional 2nd channel for A
 
 
 # ---------------- data ----------------
-def fetch(interval, minutes, size):
+def fetch(interval, minutes, size, symbol=None):
     r = requests.get("https://api.twelvedata.com/time_series", timeout=30, params=dict(
-        symbol=C["data_symbol"], interval=interval, outputsize=size, timezone="UTC", apikey=TD_KEY)).json()
+        symbol=symbol or C["data_symbol"], interval=interval, outputsize=size, timezone="UTC", apikey=TD_KEY)).json()
     if r.get("status") != "ok":
         raise SystemExit(f"Twelve Data error ({interval}): {r.get('message', r)}")
     now = dt.datetime.now(UTC)
@@ -350,7 +351,7 @@ def seed_open(out, state):
     """First run with ghost filtering: mark trades that are open now and whose entry was already sent."""
     opn = {}
     for t, msg, k in sorted(out, key=lambda x: x[0]):
-        if k not in ("last_azc", "last_vpf", "last_azs"):
+        if k not in ("last_azc", "last_vpf", "last_azs", "last_cnl") and not k.startswith("last_x_"):
             continue
         for part in msg.split("\n\n"):
             kd = _kind(part)
@@ -376,7 +377,7 @@ def main():
     else:
         b5 = fetch("5min", 5, 600) if need5 else None  # skip to save Twelve Data credits (800/day free)
         b15 = fetch("15min", 15, 1500)
-    b60 = fetch("1h", 60, 500)
+    b60 = fetch("1h", 60, 1000)  # 1000 for the COUNCIL (same 1 credit)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
     first = not (state.get("last_mse") or state.get("last_ha") or state.get("last_azc") or state.get("last_vpf"))
     out = []
@@ -401,7 +402,7 @@ def main():
     for _ in range(4 if stop else 1):
         if A.get("on", False):
             evA, daysA, trA = run_azc(b15, b60, C, C["mt5_symbol"], ext_losses=lossV)
-            newA = [x["time"] for x in trA if x["usc"] <= 0]
+            newA = [] if A.get("watch") else [x["time"] for x in trA if x["usc"] <= 0]  # watch-only AZC does not block VPF
         else:
             newA = []
         if V.get("on", False):
@@ -416,7 +417,7 @@ def main():
         allL = sorted(lossA + lossV)
         for i, t in enumerate(allL):
             d = t.astimezone(PH).date()
-            if sum(1 for x in allL[:i + 1] if x.astimezone(PH).date() == d) == stop:
+            if not A.get("watch") and sum(1 for x in allL[:i + 1] if x.astimezone(PH).date() == d) == stop:
                 out.append((t, f"🛑 {stop} losses today (AZC + VPF) - no new trades until tomorrow. Open trades: keep SL/TP.", "last_azc"))
     if A.get("on", False):
         out += [(t, m, "last_azc") for t, m in evA]
@@ -434,6 +435,41 @@ def main():
     if stop and state.get("loss_stop_on") != stop:
         state["loss_stop_on"] = stop
         tg(f"🛑 New rule: after {stop} losing trades in one day (AZC + VPF together), no new trades until the next day (Manila time).")
+    K = C.get("council", {})
+    if K.get("on", False):
+        ev, _ = run_council(b60, C, C["mt5_symbol"])
+        out += [(t, m, "last_cnl") for t, m in ev]
+        state["last_cnl_new"] = b60[-1][0].isoformat()
+        if not state.get("last_cnl"):
+            state["last_cnl"] = b60[-1][0].isoformat()
+            tg(f"🤖 {K.get('tag', '[COUNCIL]')} online: 7 agents vote on 1H gold (4H context), entry when {K['min_votes']}+ of 6 agree, "
+               f"stop {K['stop_atr']:g} ATR trailing {K['trail_atr']:g} ATR, risk {K['risk_pct']}%" + (" - WATCH ONLY, do not trade yet" if K.get("watch") else ""),
+               chat=(TG_CHAT_AZS or None) if K.get("watch") else None)
+    X = C.get("extra_councils", {})  # BTC / NAS100 watch councils: 1H data fetched once per hour (2 credits/hour)
+    hr = dt.datetime.now(UTC).strftime("%Y-%m-%d %H")
+    if any(v.get("on") for v in X.values()) and state.get("xc_hour") != hr:
+        state["xc_hour"] = hr
+        for name, xc in X.items():
+            if not xc.get("on"):
+                continue
+            try:
+                raw = fetch("1h", 60, 1000, xc["data_symbol"])
+            except SystemExit as err:
+                print("extra council", name, err); continue
+            bx = []
+            for bar in raw:  # drop broken candles (bad ticks seen in crypto history)
+                ref = bx[-1][4] if bx else bar[4]
+                if min(bar[1:]) > 0 and (bar[2] - bar[3]) / ref <= 0.15 and abs(bar[4] - ref) / ref <= 0.15:
+                    bx.append(bar)
+            Cx = dict(C); Cx["spread"] = xc["spread"]
+            Px = dict(C.get("council", {})); Px.update(xc); Px["no_lot"] = True; Px["watch"] = True
+            ev, _ = council_sim(bx, Cx, Px, xc["mt5_symbol"])
+            key = "last_x_" + name
+            out += [(t, mm, key) for t, mm in ev]
+            state[key + "_new"] = bx[-1][0].isoformat()
+            if not state.get(key):
+                state[key] = bx[-1][0].isoformat()
+                tg(f"🤖 {xc['tag']} online: 1H council, entries {xc['entry_utc'][0]:02d}-{xc['entry_utc'][1]:02d} UTC - WATCH ONLY, do not trade yet", chat=TG_CHAT_AZS or None)
     if S.get("on", False):
         ev, _, _ = run_azc(b5, b60, C, C["mt5_symbol"], key="azs")
         out += [(t, m, "last_azs") for t, m in ev]
@@ -460,13 +496,24 @@ def main():
                 e = news.in_window(nowu, events, NW.get("window_min", 15)) if events else None
                 if e and ("NOW" in msg or "LIMIT" in msg or "zone touched" in msg):
                     msg = f"⚠️ NEWS WINDOW ({e['cur']} {e['title']}) - SKIP this signal, log it as 'news skip'\n\n" + msg
-                if k in ("last_azc", "last_vpf", "last_azs"):
+                if k in ("last_azc", "last_vpf", "last_azs", "last_cnl") or k.startswith("last_x_"):
                     msg = filter_ghost(state.setdefault("open_sent", {}), k, t, msg)
                     if not msg:
                         continue
+                if k == "last_vpf":  # VPF kill switch: track live R of sent exits; pause after falling X R below the peak
+                    ks = V.get("kill_switch_r", 0)
+                    for mm in (m2 for p in msg.split("\n\n") if _kind(p) == "exit" for m2 in re.finditer(r"\(([+-]?\d+\.?\d*)R\)", p)):
+                        state["vpf_eq"] = round(state.get("vpf_eq", 0.0) + float(mm.group(1)), 2)
+                        state["vpf_peak"] = max(state.get("vpf_peak", 0.0), state["vpf_eq"])
+                    if ks and not state.get("vpf_paused") and state.get("vpf_peak", 0) - state.get("vpf_eq", 0) >= ks:
+                        state["vpf_paused"] = True
+                        tg(f"🛑 [VPF] KILL SWITCH: VPF is {ks:g}R below its best point since tracking began. "
+                           f"VPF is now WATCH-ONLY (signals go to the watch channel). Do not trade VPF until you review it with Claude.")
+                    if state.get("vpf_paused"):
+                        msg = "👁 [VPF PAUSED - WATCH ONLY] " + msg
                 print(t, msg.replace("\n", " | "))
-                tg(msg, chat=(TG_CHAT_AZS or None) if k == "last_azs" else None)
-    for k in ("last_mse", "last_ha", "last_azc", "last_vpf", "last_azs"):
+                tg(msg, chat=(TG_CHAT_AZS or None) if (k == "last_azs" or (k == "last_azc" and A.get("watch")) or (k == "last_cnl" and K.get("watch")) or (k == "last_vpf" and state.get("vpf_paused")) or k.startswith("last_x_")) else None)
+    for k in ["last_mse", "last_ha", "last_azc", "last_vpf", "last_azs", "last_cnl"] + ["last_x_" + n for n in C.get("extra_councils", {})]:
         if state.get(k + "_new"):
             state[k] = state.pop(k + "_new")
     json.dump(state, open(STATE, "w"), indent=1)

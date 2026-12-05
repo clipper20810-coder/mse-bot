@@ -67,7 +67,7 @@
   ]
  },
  "azc": {
-  "on": true,
+  "on": false,
   "sessions": "London + NY",
   "min_score": 3,
   "risk_pct": 2.0,
@@ -94,7 +94,9 @@
   "k_hi": 80,
   "vol_mult": 1.2,
   "room_r": 1.5,
-  "loss_stop": 3
+  "loss_stop": 3,
+  "watch": true,
+  "tag": "[AZC 👁 WATCH]"
  },
  "vpf": {
   "on": true,
@@ -114,10 +116,15 @@
   "max_lot": 1.0,
   "risk_pct": 2.0,
   "alert_atr": 1.0,
-  "loss_stop": 3
+  "loss_stop": 3,
+  "no_entry_utc": [
+   20,
+   24
+  ],
+  "kill_switch_r": 10
  },
  "azs": {
-  "on": true,
+  "on": false,
   "sessions": "All",
   "min_score": 3,
   "risk_pct": 2.0,
@@ -144,7 +151,7 @@
   "k_hi": 80,
   "vol_mult": 1.2,
   "room_r": 1.5,
-  "tag": "[AZS \ud83d\udc41 WATCH]",
+  "tag": "[AZS 👁 WATCH]",
   "entry": "choch",
   "ch_piv": 2,
   "arm_bars": 6,
@@ -161,5 +168,56 @@
   ],
   "warn_min": 20,
   "window_min": 15
+ },
+ "council": {
+  "on": true,
+  "watch": true,
+  "tag": "[COUNCIL 👁 WATCH]",
+  "risk_pct": 1.0,
+  "min_votes": 3,
+  "exit_k": 1,
+  "stop_atr": 2.0,
+  "trail_atr": 4.0,
+  "donchian": 55,
+  "no_entry_utc": [
+   20,
+   1
+  ],
+  "max_lot": 1.0,
+  "use_breakout": false,
+  "entry_utc": [
+   12,
+   17
+  ],
+  "agent_exit": false,
+  "no_friday": true
+ },
+ "extra_councils": {
+  "btc": {
+   "on": true,
+   "data_symbol": "BTC/USD",
+   "mt5_symbol": "BTCUSD",
+   "spread": 30.0,
+   "tag": "[BTC COUNCIL 👁 WATCH]",
+   "entry_utc": [
+    0,
+    7
+   ],
+   "no_friday": false,
+   "use_breakout": false
+  },
+  "nas": {
+   "on": true,
+   "data_symbol": "QQQ",
+   "mt5_symbol": "NAS100 (from QQQ)",
+   "spread": 0.05,
+   "tag": "[NAS100 COUNCIL 👁 WATCH]",
+   "entry_utc": [
+    0,
+    24
+   ],
+   "no_friday": false,
+   "use_breakout": true
+  }
  }
 }
