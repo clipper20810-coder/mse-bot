@@ -1,0 +1,32 @@
+name: Council re-check
+on:
+  workflow_dispatch:                 # run it by hand any time
+  schedule:
+    - cron: "17 1 1 1,4,7,10 *"      # quarterly: 1 Jan / Apr / Jul / Oct, 9:17 AM Manila
+permissions:
+  contents: write
+concurrency:
+  group: council-recheck
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - name: Re-check the Council (report only)
+        env:
+          TD_API_KEY: ${{ secrets.TD_API_KEY }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python recheck.py
+      - name: Save the report
+        run: |
+          git config user.name "mse-bot"
+          git config user.email "mse-bot@users.noreply.github.com"
+          git add data/recheck_*.txt
+          git diff --cached --quiet || (git commit -m "council re-check report" && (git push || (git pull --rebase -X theirs && git push)))
