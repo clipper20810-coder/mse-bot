@@ -1,0 +1,16 @@
+🔬 Quarterly Council re-check (Dec 2026) - report only, nothing was changed
+
+GOLD: 🟢 still healthy - no change needed
+  4 years: 515 trades, 39% wins, +204.4R, worst DD 13.1R
+  last 12 months: 143 trades, +67.2R | last 3 months: 38 trades, +10.1R
+  nearby settings (last 2 years): 9/9 profitable, current settings rank 5/9
+
+BTC: 🟢 still healthy - no change needed
+  4 years: 721 trades, 33% wins, +148.7R, worst DD 19.9R
+  last 12 months: 159 trades, +31.7R | last 3 months: 43 trades, +7.0R
+  nearby settings (last 2 years): 9/9 profitable, current settings rank 4/9
+
+NAS: 🟢 still healthy - no change needed
+  4 years: 302 trades, 36% wins, +76.7R, worst DD 19.3R
+  last 12 months: 66 trades, +2.9R | last 3 months: 17 trades, +3.1R
+  nearby settings (last 2 years): 9/9 profitable, current settings rank 4/9
