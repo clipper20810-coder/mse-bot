@@ -27,5 +27,6 @@ jobs:
         run: |
           git config user.name "mse-bot"
           git config user.email "mse-bot@users.noreply.github.com"
-          git add state.json
+          touch council_journal.csv
+          git add state.json council_journal.csv
           git diff --cached --quiet || (git commit -m "state" && (git push || (git pull --rebase -X theirs && git push)))
