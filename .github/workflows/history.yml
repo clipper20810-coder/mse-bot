@@ -6,7 +6,7 @@ permissions:
 jobs:
   pull:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,7 +16,7 @@ jobs:
       - name: Download gold history
         env:
           TD_API_KEY: ${{ secrets.TD_API_KEY }}
-          MONTHS: '12'
+          MONTHS: '48'
         run: python fetch_history.py
       - name: Save data
         run: |
