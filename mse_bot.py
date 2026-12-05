@@ -3,7 +3,7 @@ Market Shift Entry model: 1H swing + 15m internal bias -> 15m zone + premium/dis
 -> 5m liquidity sweep -> 5m body-close market shift -> limit at new 5m zone.
 Runs every 5 min (GitHub Actions), replays recent bars, sends new events to Telegram.
 """
-import bisect, datetime as dt, json, math, os, re, sys
+import bisect, csv, datetime as dt, json, math, os, re, sys
 import requests
 from ha_strategy import run_ha
 from azc_strategy import run_azc
@@ -16,6 +16,7 @@ PH = dt.timezone(dt.timedelta(hours=8))
 ROOT = os.path.dirname(os.path.abspath(__file__))
 C = json.load(open(os.path.join(ROOT, "config.json")))
 STATE = os.path.join(ROOT, "state.json")
+JOURNAL = os.path.join(ROOT, "council_journal.csv")   # every Council signal + result, saved by the workflow
 TD_KEY = os.environ.get("TD_API_KEY", "")
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
 TG_CHAT = os.environ.get("TG_CHAT_ID", "")
@@ -272,6 +273,92 @@ def run(b5, b15, b60):
 
 
 # ---------------- telegram + state ----------------
+
+# ── Council learning loop: journal, live stats, kill switch, weekly drift check ──────────────────
+def _cmarket(k):
+    return "GOLD" if k == "last_cnl" else k.replace("last_x_", "").upper()
+
+
+def journal_add(row):
+    new = not os.path.exists(JOURNAL) or os.path.getsize(JOURNAL) == 0
+    with open(JOURNAL, "a", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["time_utc", "market", "event", "side", "price", "r", "mode"])
+        w.writerow(row)
+
+
+def track_council(state, k, t, msg, C):
+    """Log entries/exits, keep live R per market, and run the gold Council kill switch."""
+    mk = _cmarket(k)
+    K = C.get("council", {}) if k == "last_cnl" else C.get("extra_councils", {}).get(mk.lower(), {})
+    mode = "watch" if (K.get("watch", True) or k != "last_cnl" or state.get("cnl_paused")) else "live"
+    live = state.setdefault("cnl_live", {})
+    state.setdefault("cnl_since", {}).setdefault(mk, t.isoformat())
+    for part in msg.split("\n\n"):
+        m = re.search(r"(BUY|SELL) NOW \S+ ~([\d.]+)", part)
+        if m:
+            journal_add([t.isoformat(), mk, "entry", m.group(1), m.group(2), "", mode])
+            continue
+        if "Trailed SL hit" in part or "STOPPED" in part or "CLOSE NOW" in part:
+            r = re.search(r"\(([+-]?\d+\.?\d*)R\)", part)
+            if not r:
+                continue
+            rv = float(r.group(1))
+            journal_add([t.isoformat(), mk, "exit", "", "", f"{rv:+.2f}", mode])
+            live.setdefault(mk, []).append([t.isoformat(), rv]); live[mk] = live[mk][-400:]
+            if k == "last_cnl":
+                state["cnl_eq"] = round(state.get("cnl_eq", 0.0) + rv, 2)
+                state["cnl_peak"] = max(state.get("cnl_peak", 0.0), state["cnl_eq"])
+    ks = C.get("council", {}).get("kill_switch_r", 0)
+    if k == "last_cnl" and ks and not state.get("cnl_paused") and state.get("cnl_peak", 0) - state.get("cnl_eq", 0) >= ks:
+        state["cnl_paused"] = True
+        tg(f"🛑 [COUNCIL] KILL SWITCH: gold Council is {ks:g}R below its best point - worse than its worst drawdown in 4 years of testing. "
+           f"It is now WATCH-ONLY. Do not trade it until you review it with Claude.")
+    if k == "last_cnl" and state.get("cnl_paused"):
+        msg = "👁 [COUNCIL PAUSED - WATCH ONLY] " + msg
+    return msg
+
+
+def drift_report(state, C):
+    """Once a week (Monday 9 AM Manila): compare live Council results with what the backtest says is normal."""
+    now = dt.datetime.now(UTC)
+    wk = now.strftime("%G-W%V")
+    if now.weekday() != 0 or now.hour < 1 or state.get("drift_week") == wk:
+        return
+    state["drift_week"] = wk
+    cfgs = {"GOLD": C.get("council", {})}
+    cfgs.update({n.upper(): x for n, x in C.get("extra_councils", {}).items() if x.get("on")})
+    lines = ["📊 Weekly Council check (live signals vs 4-year backtest)"]
+    for mk, K in cfgs.items():
+        B = K.get("baseline")
+        if not B or not K.get("on", True):
+            continue
+        tr = state.get("cnl_live", {}).get(mk, [])
+        since = dt.datetime.fromisoformat(state.get("cnl_since", {}).get(mk, now.isoformat()))
+        months = max((now - since).days / 30.4, 0.01)
+        n = len(tr); w = sum(1 for _, r in tr if r > 0)
+        eq = pk = dd = 0.0
+        for _, r in tr:
+            eq += r; pk = max(pk, eq); dd = max(dd, pk - eq)
+        last30 = sum(r for ts, r in tr if dt.datetime.fromisoformat(ts) >= now - dt.timedelta(days=30))
+        flags = []
+        if dd > B["max_dd"]:
+            flags.append(f"🔴 drawdown {dd:.1f}R is worse than the worst backtest drawdown ({B['max_dd']}R)")
+        if last30 < B["worst_month"]:
+            flags.append(f"🟡 last 30 days {last30:+.1f}R is worse than the worst backtest month ({B['worst_month']}R)")
+        if n >= 20 and 100 * w / n < B["win"] - 12:
+            flags.append(f"🟡 win rate {100 * w / n:.0f}% is well below normal (~{B['win']}%)")
+        if months >= 1.5 and not (0.4 * B["trades_mo"] <= n / months <= 2.0 * B["trades_mo"]):
+            flags.append(f"🟡 {n / months:.1f} trades/month vs normal ~{B['trades_mo']}")
+        head = f"{mk}: {n} closed, {100 * w / max(n, 1):.0f}% wins, {eq:+.1f}R total, DD {dd:.1f}R, last 30d {last30:+.1f}R"
+        if n < 10:
+            flags.append("⚪ not enough trades yet to judge (need ~10+)")
+        lines.append(head + "\n  " + ("\n  ".join(flags) if flags else "🟢 within the normal backtest range"))
+    if len(lines) > 1:
+        tg("\n\n".join(lines))
+
+
 def tg(text, chat=None):
     if not TG_TOKEN:
         print("[no TG_TOKEN] " + text)
@@ -500,6 +587,8 @@ def main():
                     msg = filter_ghost(state.setdefault("open_sent", {}), k, t, msg)
                     if not msg:
                         continue
+                if k == "last_cnl" or k.startswith("last_x_"):
+                    msg = track_council(state, k, t, msg, C)
                 if k == "last_vpf":  # VPF kill switch: track live R of sent exits; pause after falling X R below the peak
                     ks = V.get("kill_switch_r", 0)
                     for mm in (m2 for p in msg.split("\n\n") if _kind(p) == "exit" for m2 in re.finditer(r"\(([+-]?\d+\.?\d*)R\)", p)):
@@ -512,7 +601,8 @@ def main():
                     if state.get("vpf_paused"):
                         msg = "👁 [VPF PAUSED - WATCH ONLY] " + msg
                 print(t, msg.replace("\n", " | "))
-                tg(msg, chat=(TG_CHAT_AZS or None) if (k == "last_azs" or (k == "last_azc" and A.get("watch")) or (k == "last_cnl" and K.get("watch")) or (k == "last_vpf" and state.get("vpf_paused")) or k.startswith("last_x_")) else None)
+                tg(msg, chat=(TG_CHAT_AZS or None) if (k == "last_azs" or (k == "last_azc" and A.get("watch")) or (k == "last_cnl" and (K.get("watch") or state.get("cnl_paused"))) or (k == "last_vpf" and state.get("vpf_paused")) or k.startswith("last_x_")) else None)
+        drift_report(state, C)
     for k in ["last_mse", "last_ha", "last_azc", "last_vpf", "last_azs", "last_cnl"] + ["last_x_" + n for n in C.get("extra_councils", {})]:
         if state.get(k + "_new"):
             state[k] = state.pop(k + "_new")
