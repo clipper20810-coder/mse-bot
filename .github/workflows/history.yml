@@ -1,0 +1,26 @@
+name: History
+on:
+  workflow_dispatch:   # run once by hand: Actions -> History -> Run workflow
+permissions:
+  contents: write
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - name: Download gold history
+        env:
+          TD_API_KEY: ${{ secrets.TD_API_KEY }}
+          MONTHS: '12'
+        run: python fetch_history.py
+      - name: Save data
+        run: |
+          git config user.name "mse-bot"
+          git config user.email "mse-bot@users.noreply.github.com"
+          git add data/
+          git diff --cached --quiet || (git commit -m "history data" && (git push || (git pull --rebase -X theirs && git push)))
