@@ -75,32 +75,67 @@
  "last_azs": "2026-12-05T02:05:00+00:00",
  "azs_chat": "-1005654495105",
  "news_cache": {
-  "at": "2026-12-06T01:21:17.580808+00:00",
+  "at": "2026-12-06T07:26:18.916310+00:00",
   "events": [
    {
-    "t": "2026-12-04T13:30:00+00:00",
-    "title": "Average Hourly Earnings m/m",
+    "t": "2026-12-09T19:00:00+00:00",
+    "title": "Federal Funds Rate",
     "cur": "USD",
-    "fc": "0.3%",
+    "fc": "4.25%",
+    "prev": "4.00%"
+   },
+   {
+    "t": "2026-12-09T19:00:00+00:00",
+    "title": "FOMC Economic Projections",
+    "cur": "USD",
+    "fc": "",
+    "prev": ""
+   },
+   {
+    "t": "2026-12-09T19:00:00+00:00",
+    "title": "FOMC Statement",
+    "cur": "USD",
+    "fc": "",
+    "prev": ""
+   },
+   {
+    "t": "2026-12-09T19:30:00+00:00",
+    "title": "FOMC Press Conference",
+    "cur": "USD",
+    "fc": "",
+    "prev": ""
+   },
+   {
+    "t": "2026-12-10T13:30:00+00:00",
+    "title": "Core CPI m/m",
+    "cur": "USD",
+    "fc": "0.2%",
+    "prev": "0.3%"
+   },
+   {
+    "t": "2026-12-10T13:30:00+00:00",
+    "title": "Core CPI y/y",
+    "cur": "USD",
+    "fc": "2.9%",
+    "prev": "2.6%"
+   },
+   {
+    "t": "2026-12-10T13:30:00+00:00",
+    "title": "CPI m/m",
+    "cur": "USD",
+    "fc": "-0.1%",
     "prev": "0.4%"
    },
    {
-    "t": "2026-12-04T13:30:00+00:00",
-    "title": "Non-Farm Employment Change",
+    "t": "2026-12-10T13:30:00+00:00",
+    "title": "CPI y/y",
     "cur": "USD",
-    "fc": "92K",
-    "prev": "165K"
-   },
-   {
-    "t": "2026-12-04T13:30:00+00:00",
-    "title": "Unemployment Rate",
-    "cur": "USD",
-    "fc": "4.1%",
-    "prev": "4.1%"
+    "fc": "3.7%",
+    "prev": "3.7%"
    }
   ]
  },
- "news_week": "2026-W49",
+ "news_week": "2026-W50",
  "news_warned": [
   "2026-12-04T13:30:00+00:00"
  ],
