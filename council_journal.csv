@@ -1,2 +1,3 @@
 time_utc,market,event,side,price,r,mode
 2026-12-05T12:00:00+00:00,GOLD,entry,BUY,3790.43,,watch
+2026-12-06T23:00:00+00:00,GOLD,exit,,,-0.10,watch
