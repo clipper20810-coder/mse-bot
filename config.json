@@ -99,7 +99,7 @@
     "tag": "[AZC 👁 WATCH]"
   },
   "vpf": {
-    "on": true,
+    "on": false,
     "sessions": "All",
     "swing": 4,
     "min_bos": 2,
