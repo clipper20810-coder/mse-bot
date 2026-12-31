@@ -54,3 +54,4 @@ time_utc,market,event,side,price,r,mode
 2026-12-31T14:00:00+00:00,GOLD,exit,,,-1.00,watch
 2026-12-31T15:00:00+00:00,GOLD,entry,SELL,3571.27,,watch
 2026-12-31T15:00:00+00:00,BTC,exit,,,-1.00,watch
+2026-12-31T15:30:00+00:00,NAS,exit,,,-1.00,watch
